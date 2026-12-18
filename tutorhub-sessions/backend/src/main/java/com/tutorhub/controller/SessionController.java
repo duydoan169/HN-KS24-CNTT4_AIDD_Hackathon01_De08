@@ -1,6 +1,8 @@
 package com.tutorhub.controller;
 
 import com.tutorhub.dto.CreateSessionRequest;
+import com.tutorhub.dto.ExtendSessionRequest;
+import com.tutorhub.model.SessionExtension;
 import com.tutorhub.model.TutoringSession;
 import com.tutorhub.service.SessionService;
 import java.util.List;
@@ -34,5 +36,16 @@ public class SessionController {
   @PostMapping("/{id}/confirm")
   public Map<String, TutoringSession> confirmSession(@PathVariable Long id) {
     return Map.of("session", sessionService.confirmSession(id));
+  }
+
+  @PostMapping("/{id}/extend")
+  public Map<String, Object> extendSession(
+      @PathVariable Long id, @RequestBody(required = false) ExtendSessionRequest request) {
+    return sessionService.extendSession(id, request);
+  }
+
+  @GetMapping("/{id}/extensions")
+  public Map<String, List<SessionExtension>> getExtensionHistory(@PathVariable Long id) {
+    return Map.of("history", sessionService.getExtensionHistory(id));
   }
 }

@@ -1,5 +1,14 @@
 import { useEffect, useState } from "react";
-import { confirmSession, createSession, fetchHealth, fetchSessions, fetchStudents, fetchTutors } from "./api/sessionsApi";
+import {
+  confirmSession,
+  createSession,
+  extendSession,
+  fetchHealth,
+  fetchSessionExtensions,
+  fetchSessions,
+  fetchStudents,
+  fetchTutors,
+} from "./api/sessionsApi";
 
 const INITIAL_FORM = {
   tutorId: "1",
@@ -26,6 +35,9 @@ export default function App() {
   const [form, setForm] = useState(INITIAL_FORM);
   const [filters, setFilters] = useState({ status: "", studentId: "" });
   const [confirmingId, setConfirmingId] = useState(null);
+  const [extendTarget, setExtendTarget] = useState(null);
+  const [extending, setExtending] = useState(false);
+  const [historyState, setHistoryState] = useState(null);
   const [banner, setBanner] = useState(null);
 
   async function refreshList(nextFilters = filters) {
@@ -81,6 +93,38 @@ export default function App() {
       setBanner({ type: "err", text: err.message });
     } finally {
       setConfirmingId(null);
+    }
+  }
+
+  async function handleExtendSubmit(event) {
+    event.preventDefault();
+    if (!extendTarget) return;
+    setExtending(true);
+    try {
+      const extraHours = Number(extendTarget.extraHours);
+      const data = await extendSession(extendTarget.id, extraHours);
+      setBanner({
+        type: "ok",
+        text: `Đã thêm ${extraHours} giờ cho buổi #${data.session.id} — Phí: ${money(data.fee)}`,
+      });
+      if (historyState?.sessionId === data.session.id) {
+        setHistoryState({ sessionId: data.session.id, items: data.history });
+      }
+      setExtendTarget(null);
+      await refreshList(filters);
+    } catch (err) {
+      setBanner({ type: "err", text: err.message });
+    } finally {
+      setExtending(false);
+    }
+  }
+
+  async function handleViewHistory(sessionId) {
+    try {
+      const data = await fetchSessionExtensions(sessionId);
+      setHistoryState({ sessionId, items: data.history });
+    } catch (err) {
+      setBanner({ type: "err", text: err.message });
     }
   }
 
@@ -166,12 +210,82 @@ export default function App() {
                       Xác nhận
                     </button>
                   )}
+                  {(session.status === "PENDING" || session.status === "CONFIRMED") && (
+                    <button
+                      type="button"
+                      className="secondary"
+                      onClick={() => setExtendTarget({ id: session.id, extraHours: "1" })}
+                    >
+                      Thêm giờ
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    className="secondary"
+                    onClick={() => handleViewHistory(session.id)}
+                  >
+                    Lịch sử
+                  </button>
                 </td>
               </tr>
             ))}
           </tbody>
         </table>
       </div>
+
+      {extendTarget && (
+        <div className="card">
+          <h3>Thêm giờ cho buổi #{extendTarget.id}</h3>
+          <form className="filter-row" onSubmit={handleExtendSubmit}>
+            <select
+              value={extendTarget.extraHours}
+              onChange={(e) => setExtendTarget({ ...extendTarget, extraHours: e.target.value })}
+            >
+              <option value="1">1 giờ</option>
+              <option value="2">2 giờ</option>
+            </select>
+            <button type="submit" disabled={extending}>Xác nhận thêm giờ</button>
+            <button type="button" className="secondary" onClick={() => setExtendTarget(null)}>
+              Huỷ
+            </button>
+          </form>
+        </div>
+      )}
+
+      {historyState && (
+        <div className="card">
+          <div className="filter-row">
+            <h3 style={{ margin: 0 }}>Lịch sử thêm giờ — Buổi #{historyState.sessionId}</h3>
+            <button type="button" className="secondary" onClick={() => setHistoryState(null)}>
+              Đóng
+            </button>
+          </div>
+          {historyState.items.length === 0 ? (
+            <p className="meta" style={{ marginBottom: 0 }}>
+              Chưa có bản ghi lịch sử thêm giờ chi tiết cho buổi #{historyState.sessionId}.
+            </p>
+          ) : (
+            <table>
+              <thead>
+                <tr>
+                  <th>Lần</th><th>Giờ cũ → mới</th><th>Số giờ thêm</th><th>Phí</th><th>Ngày thêm</th>
+                </tr>
+              </thead>
+              <tbody>
+                {historyState.items.map((item, idx) => (
+                  <tr key={item.id}>
+                    <td>{idx + 1}</td>
+                    <td>{item.oldEndTime} → {item.newEndTime}</td>
+                    <td>+{item.extraHours} giờ</td>
+                    <td>{money(item.fee)}</td>
+                    <td>{item.createdDate}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          )}
+        </div>
+      )}
     </div>
   );
 }
