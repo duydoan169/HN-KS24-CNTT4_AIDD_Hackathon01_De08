@@ -12,15 +12,18 @@ import com.tutorhub.repository.TutoringSessionRepository;
 import java.time.DayOfWeek;
 import java.time.LocalDate;
 import java.time.LocalTime;
+import java.time.ZoneId;
 import java.time.format.DateTimeParseException;
 import java.time.temporal.TemporalAdjusters;
 import java.util.List;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
 
 @Service
 public class SessionService {
+  public static final ZoneId SYSTEM_ZONE = ZoneId.of("Asia/Ho_Chi_Minh");
   public static final LocalTime OPENING_TIME = LocalTime.of(8, 0);
   public static final LocalTime CLOSING_TIME = LocalTime.of(21, 0);
   public static final int MAX_BOOKED_HOURS = 3;
@@ -41,6 +44,7 @@ public class SessionService {
     this.configuredToday = configuredToday;
   }
 
+  /** Returns configured system date (TUTORHUB_TODAY) in Asia/Ho_Chi_Minh context. */
   public LocalDate getToday() {
     return LocalDate.parse(configuredToday);
   }
@@ -64,7 +68,20 @@ public class SessionService {
     return studentRepository.findAllByOrderByIdAsc();
   }
 
-  public List<TutoringSession> listSessions(String statusFilter) {
+  /** Parses a strictly positive studentId string or throws 400. */
+  private Long parsePositiveStudentId(String rawStudentId) {
+    if (!rawStudentId.matches("^[1-9]\\d*$")) {
+      throw new ApiException(HttpStatus.BAD_REQUEST, "studentId must be a positive whole number");
+    }
+    try {
+      return Long.parseLong(rawStudentId);
+    } catch (NumberFormatException ex) {
+      throw new ApiException(HttpStatus.BAD_REQUEST, "studentId must be a positive whole number");
+    }
+  }
+
+  /** Lists sessions ordered by date DESC, startTime ASC, id ASC, optionally filtered by status and studentId. */
+  public List<TutoringSession> listSessions(String statusFilter, String studentIdFilter) {
     SessionStatus status = null;
     if (statusFilter != null && !statusFilter.isEmpty()) {
       try {
@@ -74,12 +91,39 @@ public class SessionService {
       }
     }
 
-    List<TutoringSession> sessions = sessionRepository.findAllByOrderBySessionDateDescStartTimeDescIdDesc();
+    Long studentId = null;
+    if (studentIdFilter != null && !studentIdFilter.isEmpty()) {
+      studentId = parsePositiveStudentId(studentIdFilter);
+      if (!studentRepository.existsById(studentId)) {
+        throw new ApiException(HttpStatus.NOT_FOUND, "Student not found");
+      }
+    }
+
+    List<TutoringSession> sessions = sessionRepository.findAllByOrderBySessionDateDescStartTimeAscIdAsc();
     if (status != null) {
       final SessionStatus targetStatus = status;
       sessions = sessions.stream().filter(s -> s.getStatus() == targetStatus).toList();
     }
+    if (studentId != null) {
+      final Long targetStudentId = studentId;
+      sessions = sessions.stream().filter(s -> s.getStudent().getId().equals(targetStudentId)).toList();
+    }
     return sessions;
+  }
+
+  /** Confirms a PENDING session if its date has not passed. */
+  @Transactional
+  public TutoringSession confirmSession(Long sessionId) {
+    TutoringSession session = sessionRepository.findById(sessionId)
+        .orElseThrow(() -> new ApiException(HttpStatus.NOT_FOUND, "Session not found"));
+    if (session.getStatus() != SessionStatus.PENDING) {
+      throw new ApiException(HttpStatus.CONFLICT, "Only PENDING sessions can be confirmed");
+    }
+    if (session.getSessionDate().isBefore(getToday())) {
+      throw new ApiException(HttpStatus.CONFLICT, "Cannot confirm a session in the past");
+    }
+    session.setStatus(SessionStatus.CONFIRMED);
+    return sessionRepository.save(session);
   }
 
   /** Hours of the student's sessions (not CANCELLED) in the Monday-Sunday week of the given date. */
