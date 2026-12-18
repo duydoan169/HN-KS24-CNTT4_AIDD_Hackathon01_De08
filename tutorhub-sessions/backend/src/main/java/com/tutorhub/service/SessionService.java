@@ -1,5 +1,7 @@
 package com.tutorhub.service;
 
+import com.fasterxml.jackson.databind.JsonNode;
+import com.tutorhub.dto.CompleteSessionRequest;
 import com.tutorhub.dto.CreateSessionRequest;
 import com.tutorhub.dto.ExtendSessionRequest;
 import com.tutorhub.exception.ApiException;
@@ -12,6 +14,8 @@ import com.tutorhub.repository.SessionExtensionRepository;
 import com.tutorhub.repository.StudentRepository;
 import com.tutorhub.repository.TutorRepository;
 import com.tutorhub.repository.TutoringSessionRepository;
+import java.math.BigDecimal;
+import java.math.RoundingMode;
 import java.time.DayOfWeek;
 import java.time.LocalDate;
 import java.time.LocalTime;
@@ -147,8 +151,11 @@ public class SessionService {
     return sessionRepository.save(session);
   }
 
-  /** Hours counted toward the student's weekly quota (compatible with SPEC-03 actualHours). */
+  /** Hours counted toward the student's weekly quota (COMPLETED uses actualHours ?? hours). */
   private int sessionHoursForQuota(TutoringSession session) {
+    if (session.getStatus() == SessionStatus.COMPLETED && session.getActualHours() != null) {
+      return session.getActualHours();
+    }
     return session.getHours();
   }
 
@@ -241,6 +248,129 @@ public class SessionService {
       throw new ApiException(HttpStatus.NOT_FOUND, "Session not found");
     }
     return extensionRepository.findBySessionIdOrderByIdAsc(sessionId);
+  }
+
+  private Integer parseOptionalInt(JsonNode node, int minValue, String errorMessage) {
+    if (node == null || node.isNull()) {
+      return null;
+    }
+    if (!node.isIntegralNumber() || !node.canConvertToInt()) {
+      throw new ApiException(HttpStatus.BAD_REQUEST, errorMessage);
+    }
+    int val = node.asInt();
+    if (val < minValue) {
+      throw new ApiException(HttpStatus.BAD_REQUEST, errorMessage);
+    }
+    return val;
+  }
+
+  private int calculateAdjustedTotal(TutoringSession session, int effectiveActualHours) {
+    if (effectiveActualHours == session.getHours()) {
+      return session.getPrice() + session.getExtensionFee();
+    }
+    int hourlyRate = session.getTutor().getHourlyRate();
+    int originalBookedHours = session.getPrice() / hourlyRate;
+    if (effectiveActualHours <= originalBookedHours) {
+      return effectiveActualHours * hourlyRate;
+    }
+    int taughtExtra = effectiveActualHours - originalBookedHours;
+    LocalTime firstExtraHour = session.getStartTime().plusHours(originalBookedHours);
+    return session.getPrice() + calculateExtraHoursFee(hourlyRate, firstExtraHour, taughtExtra);
+  }
+
+  /** Completes a CONFIRMED session, applying optional actualHours proration and reward points. */
+  @Transactional
+  public Map<String, Object> completeSession(Long sessionId, CompleteSessionRequest request) {
+    Integer parsedPoints =
+        parseOptionalInt(
+            request != null ? request.getPointsUsed() : null,
+            0,
+            "pointsUsed must be a whole number >= 0");
+    int pointsUsed = parsedPoints != null ? parsedPoints : 0;
+    Integer parsedActualHours =
+        parseOptionalInt(
+            request != null ? request.getActualHours() : null,
+            1,
+            "actualHours must be a whole number between 1 and session hours");
+
+    TutoringSession session = sessionRepository.findById(sessionId)
+        .orElseThrow(() -> new ApiException(HttpStatus.NOT_FOUND, "Session not found"));
+    int effectiveActualHours = parsedActualHours != null ? parsedActualHours : session.getHours();
+    if (effectiveActualHours > session.getHours()) {
+      throw new ApiException(
+          HttpStatus.BAD_REQUEST, "actualHours must be a whole number between 1 and session hours");
+    }
+    if (session.getStatus() != SessionStatus.CONFIRMED) {
+      throw new ApiException(HttpStatus.CONFLICT, "Only CONFIRMED sessions can be completed");
+    }
+    LocalDate today = getToday();
+    if (session.getSessionDate().isAfter(today)) {
+      throw new ApiException(HttpStatus.CONFLICT, "Cannot complete a future session");
+    }
+
+    int adjustedTotal = calculateAdjustedTotal(session, effectiveActualHours);
+    int maxPoints = (int) (((long) adjustedTotal * 30L) / 100L / 1000L);
+    if (pointsUsed > maxPoints) {
+      throw new ApiException(HttpStatus.CONFLICT, "pointsUsed exceeds 30% maximum limit");
+    }
+    Student student = session.getStudent();
+    if (pointsUsed > student.getPoints()) {
+      throw new ApiException(HttpStatus.CONFLICT, "Insufficient student reward points");
+    }
+
+    int paidAmount = adjustedTotal - pointsUsed * 1000;
+    int pointsEarned = paidAmount / 10000;
+    int newStudentPoints = student.getPoints() - pointsUsed + pointsEarned;
+
+    student.setPoints(newStudentPoints);
+    studentRepository.save(student);
+
+    session.setActualHours(effectiveActualHours);
+    session.setPointsUsed(pointsUsed);
+    session.setPaidAmount(paidAmount);
+    session.setPointsEarned(pointsEarned);
+    session.setStatus(SessionStatus.COMPLETED);
+    session.setCompletedDate(today);
+    TutoringSession saved = sessionRepository.save(session);
+
+    return Map.of("session", saved, "studentPoints", newStudentPoints);
+  }
+
+  /** Computes completed/cancelled session counts, rounded cancellation rate, and revenue for [from, to]. */
+  public Map<String, Object> getSessionReport(String rawFrom, String rawTo) {
+    LocalDate fromDate = parseStrictDate(rawFrom, "from");
+    LocalDate toDate = parseStrictDate(rawTo, "to");
+    if (fromDate.isAfter(toDate)) {
+      throw new ApiException(HttpStatus.BAD_REQUEST, "from date must not be after to date");
+    }
+
+    List<TutoringSession> sessions = sessionRepository.findBySessionDateBetween(fromDate, toDate);
+    int completedCount = 0;
+    int cancelledCount = 0;
+    int revenue = 0;
+    for (TutoringSession s : sessions) {
+      if (s.getStatus() == SessionStatus.COMPLETED) {
+        completedCount++;
+        revenue += s.getPaidAmount();
+      } else if (s.getStatus() == SessionStatus.CANCELLED) {
+        cancelledCount++;
+      }
+    }
+    int total = completedCount + cancelledCount;
+    int cancellationRate =
+        total == 0
+            ? 0
+            : BigDecimal.valueOf(cancelledCount * 100L)
+                .divide(BigDecimal.valueOf(total), 0, RoundingMode.HALF_UP)
+                .intValue();
+
+    return Map.of(
+        "from", fromDate.toString(),
+        "to", toDate.toString(),
+        "completedCount", completedCount,
+        "cancelledCount", cancelledCount,
+        "cancellationRate", cancellationRate,
+        "revenue", revenue);
   }
 
   public TutoringSession createSession(CreateSessionRequest request) {

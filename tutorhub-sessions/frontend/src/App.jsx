@@ -1,10 +1,12 @@
 import { useEffect, useState } from "react";
 import {
+  completeSession,
   confirmSession,
   createSession,
   extendSession,
   fetchHealth,
   fetchSessionExtensions,
+  fetchSessionReport,
   fetchSessions,
   fetchStudents,
   fetchTutors,
@@ -37,7 +39,12 @@ export default function App() {
   const [confirmingId, setConfirmingId] = useState(null);
   const [extendTarget, setExtendTarget] = useState(null);
   const [extending, setExtending] = useState(false);
+  const [completeTarget, setCompleteTarget] = useState(null);
+  const [completing, setCompleting] = useState(false);
   const [historyState, setHistoryState] = useState(null);
+  const [reportRange, setReportRange] = useState({ from: "2026-12-12", to: "2026-12-23" });
+  const [report, setReport] = useState(null);
+  const [reporting, setReporting] = useState(false);
   const [banner, setBanner] = useState(null);
 
   async function refreshList(nextFilters = filters) {
@@ -128,6 +135,53 @@ export default function App() {
     }
   }
 
+  function openCompletePanel(session) {
+    const studentInfo = students.find((st) => st.id === session.student?.id) || session.student;
+    setCompleteTarget({
+      id: session.id,
+      bookedHours: session.hours,
+      studentPoints: studentInfo?.points ?? 0,
+      pointsUsed: "0",
+      actualHours: String(session.hours),
+    });
+  }
+
+  async function handleCompleteSubmit(event) {
+    event.preventDefault();
+    if (!completeTarget) return;
+    setCompleting(true);
+    try {
+      const data = await completeSession(completeTarget.id, {
+        pointsUsed: Number(completeTarget.pointsUsed),
+        actualHours: Number(completeTarget.actualHours),
+      });
+      setBanner({
+        type: "ok",
+        text: `Hoàn thành buổi #${data.session.id} — Thực trả: ${money(data.session.paidAmount)} — Điểm mới: ${data.studentPoints}`,
+      });
+      setCompleteTarget(null);
+      const [, studentsData] = await Promise.all([refreshList(filters), fetchStudents()]);
+      setStudents(studentsData.students);
+    } catch (err) {
+      setBanner({ type: "err", text: err.message });
+    } finally {
+      setCompleting(false);
+    }
+  }
+
+  async function handleLoadReport(event) {
+    event.preventDefault();
+    setReporting(true);
+    try {
+      const data = await fetchSessionReport(reportRange);
+      setReport(data);
+    } catch (err) {
+      setBanner({ type: "err", text: err.message });
+    } finally {
+      setReporting(false);
+    }
+  }
+
   return (
     <div>
       <h1>TutorHub</h1>
@@ -197,7 +251,15 @@ export default function App() {
                 <td>{session.tutor?.name}</td>
                 <td>{session.student?.name}</td>
                 <td>{session.sessionDate}</td>
-                <td>{session.startTime} – {session.endTime} ({session.hours} giờ)</td>
+                <td>
+                  {session.startTime} – {session.endTime} (
+                  {session.status === "COMPLETED" &&
+                  session.actualHours != null &&
+                  session.actualHours !== session.hours
+                    ? `${session.hours} giờ đặt / ${session.actualHours} giờ học`
+                    : `${session.hours} giờ`}
+                  )
+                </td>
                 <td>{money(session.status === "COMPLETED" ? session.paidAmount : session.price + session.extensionFee)}</td>
                 <td>{STATUS_LABELS[session.status] || session.status}</td>
                 <td>
@@ -217,6 +279,15 @@ export default function App() {
                       onClick={() => setExtendTarget({ id: session.id, extraHours: "1" })}
                     >
                       Thêm giờ
+                    </button>
+                  )}
+                  {session.status === "CONFIRMED" && (
+                    <button
+                      type="button"
+                      className="secondary"
+                      onClick={() => openCompletePanel(session)}
+                    >
+                      Hoàn thành
                     </button>
                   )}
                   <button
@@ -246,6 +317,41 @@ export default function App() {
             </select>
             <button type="submit" disabled={extending}>Xác nhận thêm giờ</button>
             <button type="button" className="secondary" onClick={() => setExtendTarget(null)}>
+              Huỷ
+            </button>
+          </form>
+        </div>
+      )}
+
+      {completeTarget && (
+        <div className="card">
+          <h3>
+            Hoàn thành buổi #{completeTarget.id} (Điểm hiện có: {completeTarget.studentPoints})
+          </h3>
+          <form className="filter-row" onSubmit={handleCompleteSubmit}>
+            <label>
+              Điểm thưởng dùng{" "}
+              <input
+                type="number"
+                min="0"
+                step="1"
+                value={completeTarget.pointsUsed}
+                onChange={(e) => setCompleteTarget({ ...completeTarget, pointsUsed: e.target.value })}
+              />
+            </label>
+            <label>
+              Số giờ học thực tế (tối đa {completeTarget.bookedHours}){" "}
+              <input
+                type="number"
+                min="1"
+                max={completeTarget.bookedHours}
+                step="1"
+                value={completeTarget.actualHours}
+                onChange={(e) => setCompleteTarget({ ...completeTarget, actualHours: e.target.value })}
+              />
+            </label>
+            <button type="submit" disabled={completing}>Xác nhận hoàn thành</button>
+            <button type="button" className="secondary" onClick={() => setCompleteTarget(null)}>
               Huỷ
             </button>
           </form>
@@ -286,6 +392,46 @@ export default function App() {
           )}
         </div>
       )}
+      <div className="card">
+        <h3>Báo cáo buổi học</h3>
+        <form className="filter-row" onSubmit={handleLoadReport}>
+          <label>
+            Từ ngày{" "}
+            <input
+              type="date"
+              value={reportRange.from}
+              onChange={(e) => setReportRange({ ...reportRange, from: e.target.value })}
+            />
+          </label>
+          <label>
+            Đến ngày{" "}
+            <input
+              type="date"
+              value={reportRange.to}
+              onChange={(e) => setReportRange({ ...reportRange, to: e.target.value })}
+            />
+          </label>
+          <button type="submit" disabled={reporting}>Xem báo cáo</button>
+        </form>
+        {report && (
+          <table>
+            <thead>
+              <tr>
+                <th>Khoảng ngày</th><th>Số buổi hoàn thành</th><th>Số buổi huỷ</th><th>Tỷ lệ huỷ</th><th>Doanh thu</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td>{report.from} → {report.to}</td>
+                <td>{report.completedCount}</td>
+                <td>{report.cancelledCount}</td>
+                <td>{report.cancellationRate}%</td>
+                <td>{money(report.revenue)}</td>
+              </tr>
+            </tbody>
+          </table>
+        )}
+      </div>
     </div>
   );
 }
