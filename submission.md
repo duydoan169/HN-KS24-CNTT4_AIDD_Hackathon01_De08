@@ -1,8 +1,8 @@
 # PHIẾU NỘP BÀI – HACKATHON 01
 
 - **Mã đề:** 08
-- **Họ và tên:** (Điền họ và tên)
-- **Lớp:** (Điền lớp, VD: HN-KS24-CNTT4)
+- **Họ và tên:** Doãn Ngọc Duy
+- **Lớp:** HN-KS24-CNTT4
 - **Link repository GitHub:** https://github.com/duydoan169/HN-KS24-CNTT4_AIDD_Hackathon01_De08
 - **Hệ điều hành:** Windows
 - **Phiên bản Java, Node.js:** Java `17.0.21.1+2-LTS` (Microsoft OpenJDK), Node.js `v22.18.0`
